@@ -1,22 +1,5 @@
-// dict.js — lookup definition + fetch Tatoeba examples
-import { getDictEntry, getExamples, bulkPutExamples, getMeta } from "./storage.js";
-
-// Tatoeba's official API blocks CORS, so we use a public CORS-proxy mirror by default.
-// User can override this in settings (e.g., their own Cloudflare Worker).
-const DEFAULT_TATOEBA_PROXY = "https://tatoeba.elnu.com/";
-
-// In-memory cache for examples fetched this session (also persisted to IndexedDB)
-const memEx = new Map();
-
-function highlightZh(zh, word) {
-  if (!zh || !word) return zh || "";
-  try {
-    const re = new RegExp(word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "g");
-    return zh.replace(re, "<b>$&</b>");
-  } catch {
-    return zh;
-  }
-}
+// dict.js — look up definition + examples from local IndexedDB caches
+import { getDictEntry, getExamples } from "./storage.js";
 
 function escapeHtml(s) {
   return String(s).replace(/[&<>"']/g, (c) => ({
@@ -24,9 +7,20 @@ function escapeHtml(s) {
   }[c]));
 }
 
+function highlightZh(zh, word) {
+  if (!zh || !word) return escapeHtml(zh || "");
+  // escapeHtml first, then highlight (since word is plain chars this works)
+  const safe = escapeHtml(zh);
+  try {
+    const re = new RegExp(word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "g");
+    return safe.replace(re, "<b>$&</b>");
+  } catch {
+    return safe;
+  }
+}
+
 /**
  * Look up a word's definition from the local IndexedDB cache.
- * Returns { defs: [], pinyin, traditional, classifiers, source } or null.
  */
 export async function lookupDefinition(simplified) {
   const e = await getDictEntry(simplified);
@@ -36,88 +30,57 @@ export async function lookupDefinition(simplified) {
     pinyin: e.pinyin || "",
     traditional: e.traditional || "",
     classifiers: e.classifiers || [],
-    source: "CC-CEDICT (via complete-hsk-vocabulary)",
+    source: "CC-CEDICT",
   };
 }
 
 /**
- * Fetch example sentences from Tatoeba. Cached in IndexedDB after first lookup.
- * Returns { pairs: [[zhHtml, en], ...], source } or { pairs: [], source: "..." }.
+ * Find example sentences for a word from the local index.
+ * Returns { pairs: [{zh:html, pinyin, en}, ...], source }
  */
-export async function fetchExamples(simplified) {
-  // 0. in-memory cache
-  if (memEx.has(simplified)) return memEx.get(simplified);
+export async function lookupExamples(simplified) {
+  // Try exact match first (most accurate)
+  let entry = await getExamples(simplified);
+  let pairs = entry ? entry.pairs.slice() : [];
 
-  // 1. persisted cache
-  const cached = await getExamples(simplified);
-  if (cached) {
-    const result = {
-      pairs: cached.pairs.map(([zh, en]) => [highlightZh(escapeHtml(zh), simplified), escapeHtml(en)]),
-      source: cached.source || "Tatoeba",
-      cached: true,
-    };
-    memEx.set(simplified, result);
-    return result;
-  }
-
-  // 2. fetch from Tatoeba via configurable proxy
-  const proxy = (await getMeta("tatoeba_proxy")) || DEFAULT_TATOEBA_PROXY;
-  const base = proxy.replace(/\/$/, "");
-  const url =
-    `${base}/?from=cmn&to=eng&query=${encodeURIComponent(simplified)}` +
-    `&trans_filter=limit&trans_link=direct&sort=relevance`;
-
-  let data;
-  try {
-    const resp = await fetch(url, { cache: "force-cache" });
-    if (!resp.ok) throw new Error("HTTP " + resp.status);
-    data = await resp.json();
-  } catch (e) {
-    console.warn("Tatoeba fetch failed", simplified, e);
-    const empty = { pairs: [], source: "예문 불러오기 실패", empty: true };
-    memEx.set(simplified, empty);
-    return empty;
-  }
-
-  // Response shape (api_v0): { results: [{ text, translations: [[direct_translations], [indirect]], ... }, ...] }
-  const results = data?.results || [];
-  const pairs = [];
-  for (const r of results) {
-    const zh = r.text;
-    if (!zh) continue;
-    // translations is an array of arrays: [direct, indirect]
-    let enText = null;
-    const tr = r.translations;
-    if (Array.isArray(tr)) {
-      for (const group of tr) {
-        if (!Array.isArray(group)) continue;
-        for (const t of group) {
-          if (t && t.lang === "eng" && t.text) {
-            enText = t.text;
-            break;
+  // If not enough, fall back to longer-prefix matches
+  // (some HSK entries are 4+ chars; our index only goes to 3, so we try 3-char prefix)
+  if (pairs.length < 3 && simplified.length > 3) {
+    for (let len = Math.min(3, simplified.length - 1); len >= 2 && pairs.length < 3; len--) {
+      for (let i = 0; i + len <= simplified.length && pairs.length < 3; i++) {
+        const sub = simplified.slice(i, i + len);
+        const e2 = await getExamples(sub);
+        if (!e2) continue;
+        for (const p of e2.pairs) {
+          // require the full sentence contains the original word as a substring
+          if (p.zh.includes(simplified) && !pairs.find(x => x.zh === p.zh)) {
+            pairs.push(p);
+            if (pairs.length >= 3) break;
           }
         }
-        if (enText) break;
       }
     }
-    if (enText) pairs.push([zh, enText]);
-    if (pairs.length >= 3) break;
   }
 
-  // Persist
-  const toStore = {
-    word: simplified,
-    pairs,
-    source: "Tatoeba (CC BY 2.0 FR)",
-    fetchedAt: Date.now(),
-  };
-  try { await bulkPutExamples([toStore]); } catch (e) { console.warn(e); }
+  // For single-char common words that we skipped at indexing time:
+  // we'll have no entry. That's OK — fall through with empty pairs.
+  if (pairs.length === 0) {
+    return { pairs: [], source: "예문 없음", empty: true };
+  }
 
-  const result = {
-    pairs: pairs.map(([zh, en]) => [highlightZh(escapeHtml(zh), simplified), escapeHtml(en)]),
-    source: pairs.length > 0 ? "Tatoeba (CC BY 2.0 FR)" : "예문 없음",
-    empty: pairs.length === 0,
+  // Sort: shorter sentences first (easier to read), but cap to 3
+  pairs.sort((a, b) => a.zh.length - b.zh.length);
+  pairs = pairs.slice(0, 3);
+
+  // Format
+  const formatted = pairs.map((p) => ({
+    zh: highlightZh(p.zh, simplified),
+    pinyin: p.pinyin || "",
+    en: escapeHtml(p.en || ""),
+  }));
+
+  return {
+    pairs: formatted,
+    source: "Tatoeba (CC BY 2.0 FR)",
   };
-  memEx.set(simplified, result);
-  return result;
 }

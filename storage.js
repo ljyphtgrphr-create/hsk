@@ -1,6 +1,6 @@
-// storage.js — IndexedDB for wrong-answers + downloaded dictionary data
+// storage.js — IndexedDB for wrong-answers, dict cache, examples, and progress
 const DB_NAME = "hskdb";
-const DB_VER = 1;
+const DB_VER = 2;  // bumped for new schema
 
 let dbPromise = null;
 
@@ -14,15 +14,17 @@ function open() {
         db.createObjectStore("wrong", { keyPath: "id" });
       }
       if (!db.objectStoreNames.contains("dict")) {
-        // key: simplified hanzi, value: { word, defs: [], pinyin, fetchedAt }
         db.createObjectStore("dict", { keyPath: "word" });
       }
       if (!db.objectStoreNames.contains("examples")) {
-        // key: simplified hanzi, value: { word, pairs: [[zh,en], ...], fetchedAt }
         db.createObjectStore("examples", { keyPath: "word" });
       }
       if (!db.objectStoreNames.contains("meta")) {
         db.createObjectStore("meta", { keyPath: "key" });
+      }
+      // NEW in v2: progress store
+      if (!db.objectStoreNames.contains("progress")) {
+        db.createObjectStore("progress", { keyPath: "id" });
       }
     };
     req.onsuccess = () => resolve(req.result);
@@ -53,14 +55,8 @@ export async function bumpWrong(word) {
   const next = existing
     ? { ...existing, wrongCount: existing.wrongCount + 1, lastWrongAt: Date.now() }
     : {
-        id: word.id,
-        w: word.w,
-        p: word.p,
-        l: word.l,
-        lz: word.lz,
-        c: word.c || "",
-        wrongCount: 1,
-        lastWrongAt: Date.now(),
+        id: word.id, w: word.w, p: word.p, l: word.l, lz: word.lz, c: word.c || "",
+        wrongCount: 1, lastWrongAt: Date.now(),
       };
   await reqAsPromise(store.put(next));
   return next;
@@ -74,14 +70,80 @@ export async function clearWrong() {
   await reqAsPromise(store.clear());
 }
 
-// --- dictionary cache (CC-CEDICT, downloaded once) ---
+// --- progress (per-word streak + hidden state) ---
+export async function getProgress(id) {
+  const store = await tx("progress");
+  return reqAsPromise(store.get(id));
+}
+export async function getAllProgress() {
+  const store = await tx("progress");
+  return reqAsPromise(store.getAll());
+}
+export async function recordCorrect(wordId, hideAtStreak = 3) {
+  const store = await tx("progress", "readwrite");
+  const existing = await reqAsPromise(store.get(wordId));
+  const next = existing
+    ? {
+        ...existing,
+        correctStreak: existing.correctStreak + 1,
+        totalCorrect: (existing.totalCorrect || 0) + 1,
+        totalSeen: (existing.totalSeen || 0) + 1,
+        lastSeenAt: Date.now(),
+      }
+    : {
+        id: wordId, correctStreak: 1, totalCorrect: 1, totalSeen: 1,
+        lastSeenAt: Date.now(), hidden: false,
+      };
+  if (next.correctStreak >= hideAtStreak) next.hidden = true;
+  await reqAsPromise(store.put(next));
+  return next;
+}
+export async function recordWrong(wordId) {
+  const store = await tx("progress", "readwrite");
+  const existing = await reqAsPromise(store.get(wordId));
+  const next = existing
+    ? {
+        ...existing,
+        correctStreak: 0,
+        totalSeen: (existing.totalSeen || 0) + 1,
+        lastSeenAt: Date.now(),
+        hidden: false,
+      }
+    : {
+        id: wordId, correctStreak: 0, totalCorrect: 0, totalSeen: 1,
+        lastSeenAt: Date.now(), hidden: false,
+      };
+  await reqAsPromise(store.put(next));
+  return next;
+}
+export async function unhideWord(wordId) {
+  const store = await tx("progress", "readwrite");
+  const existing = await reqAsPromise(store.get(wordId));
+  if (!existing) return;
+  await reqAsPromise(store.put({ ...existing, hidden: false, correctStreak: 0 }));
+}
+export async function unhideAll() {
+  const all = await getAllProgress();
+  const db = await open();
+  return new Promise((resolve, reject) => {
+    const t = db.transaction("progress", "readwrite");
+    const s = t.objectStore("progress");
+    for (const p of all) {
+      if (p.hidden) s.put({ ...p, hidden: false, correctStreak: 0 });
+    }
+    t.oncomplete = () => resolve();
+    t.onerror = () => reject(t.error);
+  });
+}
+export async function clearProgress() {
+  const store = await tx("progress", "readwrite");
+  await reqAsPromise(store.clear());
+}
+
+// --- dictionary cache ---
 export async function getDictEntry(simplified) {
   const store = await tx("dict");
   return reqAsPromise(store.get(simplified));
-}
-export async function putDictEntry(entry) {
-  const store = await tx("dict", "readwrite");
-  await reqAsPromise(store.put(entry));
 }
 export async function bulkPutDict(entries) {
   const db = await open();
@@ -98,7 +160,7 @@ export async function dictCount() {
   return reqAsPromise(store.count());
 }
 
-// --- examples cache (Tatoeba, downloaded once) ---
+// --- examples cache ---
 export async function getExamples(simplified) {
   const store = await tx("examples");
   return reqAsPromise(store.get(simplified));
@@ -117,6 +179,10 @@ export async function examplesCount() {
   const store = await tx("examples");
   return reqAsPromise(store.count());
 }
+export async function clearExamples() {
+  const store = await tx("examples", "readwrite");
+  await reqAsPromise(store.clear());
+}
 
 // --- meta ---
 export async function getMeta(key) {
@@ -129,6 +195,7 @@ export async function setMeta(key, value) {
   await reqAsPromise(store.put({ key, value }));
 }
 
+// --- session stats (localStorage) ---
 export function bumpSessionStat(field) {
   const k = "hsk.stats";
   const raw = localStorage.getItem(k);
@@ -143,10 +210,18 @@ export function getSessionStats() {
 }
 export function resetSessionStats() { localStorage.removeItem("hsk.stats"); }
 
+// --- settings ---
 export async function getSelectedLevels() {
   const v = await getMeta("levels");
   return v || ["hsk1", "hsk2", "hsk3", "hsk4", "hsk5", "hsk6"];
 }
 export async function setSelectedLevels(levels) {
   await setMeta("levels", levels);
+}
+export async function getHideEnabled() {
+  const v = await getMeta("hide_enabled");
+  return v === null || v === undefined ? true : v;
+}
+export async function setHideEnabled(v) {
+  await setMeta("hide_enabled", !!v);
 }

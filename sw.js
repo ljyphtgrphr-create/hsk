@@ -1,5 +1,5 @@
 // sw.js — app-shell cache for offline PWA use
-const CACHE = "hsk-v1";
+const CACHE = "hsk-v2";
 const SHELL = [
   "./",
   "./index.html",
@@ -30,15 +30,9 @@ self.addEventListener("activate", (e) => {
 
 self.addEventListener("fetch", (e) => {
   const url = new URL(e.request.url);
-  // Never intercept external API/data sources (handled by app cache in IndexedDB)
-  if (
-    url.hostname.includes("raw.githubusercontent.com") ||
-    url.hostname.includes("tatoeba.org") ||
-    url.hostname.includes("elnu.com") ||
-    url.hostname.includes("workers.dev")
-  ) {
-    return;
-  }
+  // Never intercept external data downloads (handled by app IndexedDB)
+  if (url.hostname.includes("raw.githubusercontent.com")) return;
+
   if (e.request.method === "GET" && url.origin === self.location.origin) {
     e.respondWith(
       caches.match(e.request).then(

@@ -614,7 +614,117 @@ body {
   border-radius: 3px;
 }
 
-/* boot screen (data download) */
+/* progress section in wrong/quiz tab */
+.progress-section {
+  margin-bottom: 24px;
+}
+.progress-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--rule-soft);
+}
+.progress-row:last-child { border-bottom: none; }
+.progress-label {
+  font-family: var(--font-han);
+  font-weight: 500;
+  font-size: 13px;
+  color: var(--ink);
+  width: 44px;
+  flex-shrink: 0;
+}
+.progress-bar {
+  flex: 1;
+  height: 8px;
+  background: var(--paper-3);
+  border-radius: 4px;
+  overflow: hidden;
+  position: relative;
+}
+.progress-bar-fill {
+  height: 100%;
+  background: linear-gradient(to right, var(--jade), var(--vermillion));
+  transition: width .4s ease;
+}
+.progress-bar-fill.mastered {
+  background: var(--jade);
+}
+.progress-stats {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--muted);
+  width: 80px;
+  flex-shrink: 0;
+  text-align: right;
+  letter-spacing: .04em;
+}
+.progress-pct {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink);
+  width: 38px;
+  text-align: right;
+  flex-shrink: 0;
+}
+
+/* streak indicator on current card */
+.streak-indicator {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-left: 6px;
+  vertical-align: 1px;
+}
+.streak-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  border: 1px solid var(--rule);
+  background: transparent;
+}
+.streak-dot.on { background: var(--jade); border-color: var(--jade); }
+
+/* tooltip about hide behavior in settings */
+.toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 8px 0;
+}
+.toggle-row label {
+  font-size: 14px;
+  color: var(--ink);
+  flex: 1;
+}
+.switch {
+  position: relative;
+  width: 42px;
+  height: 22px;
+  background: var(--paper-3);
+  border-radius: 11px;
+  cursor: pointer;
+  transition: background .2s;
+  flex-shrink: 0;
+}
+.switch.on { background: var(--jade); }
+.switch::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 18px;
+  height: 18px;
+  background: var(--paper);
+  border-radius: 50%;
+  transition: left .2s;
+  box-shadow: 0 1px 2px rgba(0,0,0,.2);
+}
+.switch.on::after { left: 22px; }
+
+
 .boot {
   text-align: center;
   padding: 80px 20px 40px;
